@@ -6,7 +6,7 @@ import {
   retrieveLaunchParams,
   retrieveRawInitData,
 } from '@telegram-apps/sdk-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type UnknownRecord = Record<string, unknown>;
 type NativeCallback = (...args: unknown[]) => void;
@@ -16,6 +16,8 @@ type BottomButton = {
   hide?: () => void;
   enable?: () => void;
   disable?: () => void;
+  showProgress?: (leaveActive?: boolean) => void;
+  hideProgress?: () => void;
   setText?: (text: string) => void;
   setParams?: (params: UnknownRecord) => void;
   onClick?: (handler: () => void) => void;
@@ -167,6 +169,12 @@ type SensorSnapshot = {
   orientation: string;
 };
 
+type ChromeDemoState = {
+  header: boolean;
+  background: boolean;
+  bottomBar: boolean;
+};
+
 const fallbackTheme = {
   bg_color: '#f7f7f2',
   text_color: '#17201a',
@@ -221,6 +229,13 @@ function getThemeValue(theme: UnknownRecord, key: keyof typeof fallbackTheme) {
 
 function feature(value: unknown) {
   return Boolean(value);
+}
+
+function storageReady(storage?: NativeStorage) {
+  return (
+    typeof storage?.setItem === 'function' &&
+    typeof storage?.getItem === 'function'
+  );
 }
 
 function supportsTelegramVersion(app: TelegramWebApp | null, version: string) {
@@ -371,11 +386,31 @@ export default function CapabilityLab() {
   const [permissionResult, setPermissionResult] = useState(
     'Запросов ещё не было.',
   );
+  const [chromeDemo, setChromeDemo] = useState<ChromeDemoState>({
+    header: false,
+    background: false,
+    bottomBar: false,
+  });
   const [sensorSnapshot, setSensorSnapshot] = useState<SensorSnapshot>({
     accelerometer: 'не запущен',
     gyroscope: 'не запущен',
     orientation: 'не запущен',
   });
+
+  const [activeSensors, setActiveSensors] = useState<
+    Record<keyof SensorSnapshot, boolean>
+  >({
+    accelerometer: false,
+    gyroscope: false,
+    orientation: false,
+  });
+  const sensorTimersRef = useRef<
+    Partial<Record<keyof SensorSnapshot, number>>
+  >({});
+  const bottomButtonHandlersRef = useRef<{
+    main?: () => void;
+    secondary?: () => void;
+  }>({});
 
   const appUrl = useMemo(() => getPublicAppUrl(), []);
   const userAgentProfile = useMemo(() => getUserAgentProfile(), []);
@@ -428,6 +463,34 @@ export default function CapabilityLab() {
       );
     },
     [addLog, rawInitData],
+  );
+
+  const showNotice = useCallback(
+    (title: string, message: string, payload?: unknown) => {
+      const body =
+        typeof payload === 'undefined'
+          ? message
+          : `${message}\n\n${asDisplay(payload)}`;
+
+      addLog(`${title}: ${typeof payload === 'undefined' ? message : asDisplay(payload)}`);
+
+      if (webApp?.showPopup && supportsTelegramVersion(webApp, '6.2')) {
+        webApp.showPopup({
+          title,
+          message: body,
+          buttons: [{ id: 'ok', type: 'ok' }],
+        });
+        return;
+      }
+
+      if (webApp?.showAlert) {
+        webApp.showAlert(body);
+        return;
+      }
+
+      window.alert(`${title}\n\n${body}`);
+    },
+    [addLog, webApp],
   );
 
   useEffect(() => {
@@ -508,6 +571,7 @@ export default function CapabilityLab() {
 
       const updateTheme = () => {
         setTheme({ ...fallbackTheme, ...(app?.themeParams ?? {}) });
+        setChromeDemo({ header: false, background: false, bottomBar: false });
         addLog('тема изменилась');
       };
       const updateViewport = () => {
@@ -673,9 +737,9 @@ export default function CapabilityLab() {
       verification?.ok === true,
       verification?.ok ? 'доверено' : verification?.message,
     ],
-    ['CloudStorage', feature(webApp?.CloudStorage), 'Bot API 6.9+'],
-    ['DeviceStorage', feature(webApp?.DeviceStorage), 'Bot API 9.0+'],
-    ['SecureStorage', feature(webApp?.SecureStorage), 'Bot API 9.0+'],
+    ['CloudStorage', storageReady(webApp?.CloudStorage), 'Bot API 6.9+'],
+    ['DeviceStorage', storageReady(webApp?.DeviceStorage), 'Bot API 9.0+'],
+    ['SecureStorage', storageReady(webApp?.SecureStorage), 'Bot API 9.0+'],
     ['Fullscreen', feature(webApp?.requestFullscreen), 'Bot API 8.0+'],
     ['LocationManager', feature(webApp?.LocationManager), 'Bot API 8.0+'],
     ['Датчики движения', feature(webApp?.Accelerometer), 'Bot API 8.0+'],
@@ -688,6 +752,7 @@ export default function CapabilityLab() {
     maybeAction?: (app: TelegramWebApp) => void,
   ) {
     if (!webApp) {
+      showNotice('Недоступно вне Telegram', 'Откройте демо как Telegram Mini App, чтобы вызвать этот native API.');
       addLog(`${label}: недоступно вне Telegram`);
       return;
     }
@@ -700,11 +765,16 @@ export default function CapabilityLab() {
         : maybeAction;
 
     if (!action) {
+      showNotice('Действие не настроено', label);
       addLog(`${label}: действие не настроено`);
       return;
     }
 
     if (minVersion && !supportsTelegramVersion(webApp, minVersion)) {
+      showNotice(
+        'Нужна новая версия Telegram',
+        `${label} требует Telegram Mini Apps ${minVersion}+.`,
+      );
       addLog(`${label}: требуется Telegram Mini Apps ${minVersion}+`);
       return;
     }
@@ -714,6 +784,11 @@ export default function CapabilityLab() {
       addLog(`${label}: invoked`);
     } catch (error) {
       addLog(`${label}: ${error instanceof Error ? error.message : 'failed'}`);
+      showNotice(
+        'Ошибка native API',
+        label,
+        error instanceof Error ? error.message : error,
+      );
     }
   }
 
@@ -722,52 +797,163 @@ export default function CapabilityLab() {
   ) {
     try {
       const storage = webApp?.[storageName];
+      if (!storageReady(storage)) {
+        throw new Error('setItem/getItem недоступны в этом Telegram-клиенте');
+      }
       await callStorage(storage, 'setItem', [storageKey, storageValue]);
       const value = await callStorage(storage, 'getItem', [storageKey]);
-      setStorageResult(`${storageName}: ${storageKey} = ${asDisplay(value)}`);
+      const result = `${storageName}: ${storageKey} = ${asDisplay(value)}`;
+      setStorageResult(result);
+      showNotice('Storage', 'Запись и чтение выполнены.', result);
       addLog(`${storageName}: запись и чтение выполнены`);
     } catch (error) {
-      setStorageResult(
-        `${storageName}: ${error instanceof Error ? error.message : 'ошибка'}`,
-      );
+      const result = `${storageName}: ${
+        error instanceof Error ? error.message : 'ошибка'
+      }`;
+      setStorageResult(result);
+      showNotice('Storage', 'Операция не выполнена.', result);
     }
+  }
+
+  function showPermissionResult(label: string, args: unknown[]) {
+    const value = extractCallbackPayload(args);
+    setPermissionResult(`${label}: ${asDisplay(value)}`);
+    showNotice('Результат native-запроса', label, value);
+  }
+
+  function initLocationManager() {
+    runNativeAction('Инициализация location', '8.0', (app) => {
+      const manager = app.LocationManager;
+
+      if (!manager?.init) {
+        showNotice('LocationManager', 'Location API недоступен в этом Telegram-клиенте.');
+        return;
+      }
+
+      if (manager.isInited) {
+        showNotice('LocationManager', 'LocationManager уже инициализирован.', {
+          isLocationAvailable: manager.isLocationAvailable,
+          isAccessGranted: manager.isAccessGranted,
+        });
+        return;
+      }
+
+      manager.init?.((...args) => showPermissionResult('location init', args));
+    });
+  }
+
+  function requestLocation() {
+    runNativeAction('Запрос location', '8.0', (app) => {
+      const manager = app.LocationManager;
+
+      if (!manager?.requestLocation) {
+        showNotice('LocationManager', 'Запрос геолокации недоступен в этом Telegram-клиенте.');
+        return;
+      }
+
+      if (manager.isAccessGranted) {
+        showNotice(
+          'LocationManager',
+          'Доступ к геолокации уже был выдан. Сейчас запрошу текущие координаты.',
+        );
+      }
+
+      manager.requestLocation?.((...args) => showPermissionResult('location', args));
+    });
   }
 
   function setupBottomButtons() {
     runNativeAction('Bottom buttons', '6.1', (app) => {
-      const mainHandler = () => {
+      const mainText = 'Проверить на сервере';
+      const mainHandler = async () => {
         app.HapticFeedback?.notificationOccurred?.('success');
-        postAudit('main_button_clicked', { source: 'native bottom bar' });
+        app.MainButton?.showProgress?.(false);
+        app.MainButton?.setText?.('Проверяем...');
+
+        try {
+          await postAudit('main_button_clicked', {
+            source: 'native bottom bar',
+          });
+          showNotice('Серверная проверка', 'Запрос audit отправлен на сервер.');
+        } catch (error) {
+          showNotice(
+            'Серверная проверка',
+            'Запрос audit не выполнен.',
+            error instanceof Error ? error.message : error,
+          );
+        } finally {
+          app.MainButton?.hideProgress?.();
+          app.MainButton?.setText?.(mainText);
+          app.MainButton?.enable?.();
+        }
       };
       const secondaryHandler = () => {
         app.HapticFeedback?.impactOccurred?.('light');
-        app.showAlert?.('Нажата вторая native-кнопка.');
+        showNotice('Native alert', 'Нажата вторая native-кнопка.');
+      };
+
+      if (bottomButtonHandlersRef.current.main) {
+        app.MainButton?.offClick?.(bottomButtonHandlersRef.current.main);
+      }
+      if (bottomButtonHandlersRef.current.secondary) {
+        app.SecondaryButton?.offClick?.(
+          bottomButtonHandlersRef.current.secondary,
+        );
+      }
+      bottomButtonHandlersRef.current = {
+        main: mainHandler,
+        secondary: secondaryHandler,
       };
 
       app.MainButton?.setParams?.({
-        text: 'Verify on server',
+        text: mainText,
         color: getThemeValue(theme, 'button_color'),
         text_color: getThemeValue(theme, 'button_text_color'),
         is_active: true,
         is_visible: true,
         has_shine_effect: true,
       });
-      app.MainButton?.setText?.('Verify on server');
+      app.MainButton?.setText?.(mainText);
       app.MainButton?.enable?.();
       app.MainButton?.show?.();
       app.MainButton?.onClick?.(mainHandler);
 
       if (supportsTelegramVersion(app, '7.10')) {
         app.SecondaryButton?.setParams?.({
-          text: 'Native alert',
+          text: 'Показать alert',
           position: 'left',
           is_active: true,
           is_visible: true,
         });
-        app.SecondaryButton?.setText?.('Native alert');
+        app.SecondaryButton?.setText?.('Показать alert');
         app.SecondaryButton?.enable?.();
         app.SecondaryButton?.show?.();
         app.SecondaryButton?.onClick?.(secondaryHandler);
+      }
+    });
+  }
+
+  function toggleChromeColor(
+    target: keyof ChromeDemoState,
+    minVersion: string,
+    applyColor: (app: TelegramWebApp, color: string) => void,
+    themeKey: keyof typeof fallbackTheme,
+    demoColor: string,
+  ) {
+    const nextEnabled = !chromeDemo[target];
+    const nextColor = nextEnabled ? demoColor : getThemeValue(theme, themeKey);
+
+    runNativeAction(`Переключение цвета: ${target}`, minVersion, (app) => {
+      applyColor(app, nextColor);
+      setChromeDemo((current) => ({ ...current, [target]: nextEnabled }));
+      addLog(`${target}: ${nextEnabled ? 'demo-цвет' : 'цвет темы'}`);
+
+      if (target === 'background') {
+        document.documentElement.style.setProperty('--tg-bg', nextColor);
+      }
+
+      if (target === 'bottomBar') {
+        document.documentElement.style.setProperty('--tg-section-alt', nextColor);
       }
     });
   }
@@ -791,14 +977,60 @@ export default function CapabilityLab() {
         ...current,
         [name]: 'не поддерживается этим клиентом',
       }));
+      showNotice('Датчик устройства', `${name} не поддерживается этим Telegram-клиентом.`);
+      return;
+    }
+
+    if (sensorTimersRef.current[name]) {
+      showNotice('Датчик устройства', `${name} уже запущен.`);
       return;
     }
 
     sensor.start({ refresh_rate: 500 }, (...args) => {
       addLog(`${name} started: ${asDisplay(extractCallbackPayload(args))}`);
     });
-    window.setTimeout(() => updateSensor(name, sensor), 700);
+    setActiveSensors((current) => ({ ...current, [name]: true }));
+    updateSensor(name, sensor);
+    sensorTimersRef.current[name] = window.setInterval(
+      () => updateSensor(name, sensor),
+      500,
+    );
+    showNotice('Датчик устройства', `${name} запущен. Показания обновляются раз в 500 мс.`);
   }
+
+  function stopSensor(name: keyof SensorSnapshot, sensor?: NativeSensor) {
+    const timer = sensorTimersRef.current[name];
+
+    if (timer) {
+      window.clearInterval(timer);
+      delete sensorTimersRef.current[name];
+    }
+
+    sensor?.stop?.((...args) => {
+      addLog(`${name} stopped: ${asDisplay(extractCallbackPayload(args))}`);
+    });
+    setActiveSensors((current) => ({ ...current, [name]: false }));
+    setSensorSnapshot((current) => ({
+      ...current,
+      [name]: 'остановлен',
+    }));
+    showNotice('Датчик устройства', `${name} остановлен.`);
+  }
+
+  useEffect(() => {
+    const timers = sensorTimersRef.current;
+
+    return () => {
+      Object.values(timers).forEach((timer) => {
+        if (timer) {
+          window.clearInterval(timer);
+        }
+      });
+      webApp?.Accelerometer?.stop?.();
+      webApp?.Gyroscope?.stop?.();
+      webApp?.DeviceOrientation?.stop?.();
+    };
+  }, [webApp]);
 
   const botLink = process.env.NEXT_PUBLIC_TG_BOT_USERNAME
     ? `https://t.me/${process.env.NEXT_PUBLIC_TG_BOT_USERNAME}`
@@ -997,38 +1229,52 @@ export default function CapabilityLab() {
                 <div className="mt-4 flex flex-wrap gap-2">
                   <ActionButton
                     onClick={() =>
-                      runNativeAction('Цвет header', '6.1', (app) =>
-                        app.setHeaderColor?.(
-                          getThemeValue(theme, 'section_bg_color'),
-                        ),
+                      toggleChromeColor(
+                        'header',
+                        '6.1',
+                        (app, color) => app.setHeaderColor?.(color),
+                        'section_bg_color',
+                        '#0f8b8d',
                       )
                     }
                   >
-                    Цвет header
+                    {chromeDemo.header ? 'Вернуть header' : 'Цвет header'}
                   </ActionButton>
                   <ActionButton
                     onClick={() =>
-                      runNativeAction('Цвет фона', '6.1', (app) =>
-                        app.setBackgroundColor?.(
-                          getThemeValue(theme, 'bg_color'),
-                        ),
+                      toggleChromeColor(
+                        'background',
+                        '6.1',
+                        (app, color) => app.setBackgroundColor?.(color),
+                        'bg_color',
+                        '#23395b',
                       )
                     }
                   >
-                    Цвет фона
+                    {chromeDemo.background ? 'Вернуть фон' : 'Цвет фона'}
                   </ActionButton>
                   <ActionButton
                     onClick={() =>
-                      runNativeAction('Цвет bottom bar', '7.10', (app) =>
-                        app.setBottomBarColor?.(
-                          getThemeValue(theme, 'secondary_bg_color'),
-                        ),
+                      toggleChromeColor(
+                        'bottomBar',
+                        '7.10',
+                        (app, color) => app.setBottomBarColor?.(color),
+                        'secondary_bg_color',
+                        '#bf5b21',
                       )
                     }
                   >
-                    Цвет bottom bar
+                    {chromeDemo.bottomBar
+                      ? 'Вернуть bottom bar'
+                      : 'Цвет bottom bar'}
                   </ActionButton>
                 </div>
+                <p className="mt-3 text-sm text-(--tg-hint)">
+                  Эти кнопки меняют цвета native chrome Telegram: верхнюю
+                  панель, фон Mini App и нижнюю панель. На Telegram Desktop
+                  часть изменений может быть почти незаметна, поэтому фон и
+                  нижняя зона дополнительно отражаются в UI демо.
+                </p>
               </Card>
               <Card title="Viewport и безопасные зоны">
                 <KeyValue label="Высота" value={viewport.height} />
@@ -1136,7 +1382,13 @@ export default function CapabilityLab() {
                   <ActionButton
                     onClick={() =>
                       runNativeAction('Подтверждение закрытия', '6.2', (app) =>
-                        app.enableClosingConfirmation?.(),
+                        {
+                          app.enableClosingConfirmation?.();
+                          showNotice(
+                            'Подтверждение закрытия',
+                            'Telegram покажет системное подтверждение при попытке закрыть Mini App.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1147,7 +1399,13 @@ export default function CapabilityLab() {
                       runNativeAction(
                         'Выключить vertical swipes',
                         '7.7',
-                        (app) => app.disableVerticalSwipes?.(),
+                        (app) => {
+                          app.disableVerticalSwipes?.();
+                          showNotice(
+                            'Vertical swipes',
+                            'Вертикальные свайпы Telegram отключены для этой сессии.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1158,7 +1416,13 @@ export default function CapabilityLab() {
                       runNativeAction(
                         'Включить vertical swipes',
                         '7.7',
-                        (app) => app.enableVerticalSwipes?.(),
+                        (app) => {
+                          app.enableVerticalSwipes?.();
+                          showNotice(
+                            'Vertical swipes',
+                            'Вертикальные свайпы Telegram снова включены.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1190,9 +1454,7 @@ export default function CapabilityLab() {
                     onClick={() =>
                       runNativeAction('Запрос контакта', '6.9', (app) =>
                         app.requestContact?.((...args) =>
-                          setPermissionResult(
-                            `контакт: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
+                          showPermissionResult('контакт', args),
                         ),
                       )
                     }
@@ -1203,9 +1465,7 @@ export default function CapabilityLab() {
                     onClick={() =>
                       runNativeAction('Запрос write access', '6.9', (app) =>
                         app.requestWriteAccess?.((...args) =>
-                          setPermissionResult(
-                            `write access: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
+                          showPermissionResult('write access', args),
                         ),
                       )
                     }
@@ -1215,13 +1475,20 @@ export default function CapabilityLab() {
                   <ActionButton
                     onClick={() =>
                       runNativeAction('Запрос чата', '9.6', (app) =>
-                        app.requestChat?.(
-                          { request_id: 'capability-lab-chat' },
-                          (...args) =>
-                            setPermissionResult(
-                              `чат: ${asDisplay(extractCallbackPayload(args))}`,
-                            ),
-                        ),
+                        {
+                          if (!app.requestChat) {
+                            showNotice('Запрос чата', 'requestChat недоступен в этом Telegram-клиенте.');
+                            return;
+                          }
+
+                          app.requestChat(
+                            {
+                              request_id: 'capability-lab-chat',
+                              chat_types: ['users', 'bots', 'groups', 'channels'],
+                            },
+                            (...args) => showPermissionResult('чат', args),
+                          );
+                        },
                       )
                     }
                   >
@@ -1235,28 +1502,12 @@ export default function CapabilityLab() {
               <Card title="Геолокация и QR">
                 <div className="grid gap-2">
                   <ActionButton
-                    onClick={() =>
-                      runNativeAction('Инициализация location', '8.0', (app) =>
-                        app.LocationManager?.init?.((...args) =>
-                          setPermissionResult(
-                            `location init: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
-                        ),
-                      )
-                    }
+                    onClick={initLocationManager}
                   >
                     Инициализировать location
                   </ActionButton>
                   <ActionButton
-                    onClick={() =>
-                      runNativeAction('Запрос location', '8.0', (app) =>
-                        app.LocationManager?.requestLocation?.((...args) =>
-                          setPermissionResult(
-                            `location: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
-                        ),
-                      )
-                    }
+                    onClick={requestLocation}
                   >
                     Запросить location
                   </ActionButton>
@@ -1266,9 +1517,7 @@ export default function CapabilityLab() {
                         app.showScanQrPopup?.(
                           { text: 'Отсканируйте любой QR-код' },
                           (...args) =>
-                            setPermissionResult(
-                              `qr: ${asDisplay(extractCallbackPayload(args))}`,
-                            ),
+                            showPermissionResult('qr', args),
                         ),
                       )
                     }
@@ -1282,11 +1531,19 @@ export default function CapabilityLab() {
                   <ActionButton
                     onClick={() =>
                       runNativeAction('Clipboard', '6.4', (app) =>
-                        app.readTextFromClipboard?.((...args) =>
-                          setPermissionResult(
-                            `clipboard: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
-                        ),
+                        {
+                          if (!app.readTextFromClipboard) {
+                            showNotice(
+                              'Clipboard',
+                              'readTextFromClipboard недоступен: Telegram не выдаёт разрешение, если клиент не поддерживает этот WebApp API.',
+                            );
+                            return;
+                          }
+
+                          app.readTextFromClipboard((...args) =>
+                            showPermissionResult('clipboard', args),
+                          );
+                        },
                       )
                     }
                   >
@@ -1296,9 +1553,7 @@ export default function CapabilityLab() {
                     onClick={() =>
                       runNativeAction('Статус home screen', '8.0', (app) =>
                         app.checkHomeScreenStatus?.((...args) =>
-                          setPermissionResult(
-                            `home screen: ${asDisplay(extractCallbackPayload(args))}`,
-                          ),
+                          showPermissionResult('home screen', args),
                         ),
                       )
                     }
@@ -1310,7 +1565,13 @@ export default function CapabilityLab() {
                       runNativeAction(
                         'Добавление на home screen',
                         '8.0',
-                        (app) => app.addToHomeScreen?.(),
+                        (app) => {
+                          app.addToHomeScreen?.();
+                          showNotice(
+                            'Home screen',
+                            'Если клиент поддерживает установку, Telegram покажет системный диалог добавления.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1353,8 +1614,8 @@ export default function CapabilityLab() {
                   ['CloudStorage', 'DeviceStorage', 'SecureStorage'] as const
                 ).map((name) => (
                   <Card title={name} key={name}>
-                    <StatusPill good={feature(webApp?.[name])}>
-                      {feature(webApp?.[name])
+                    <StatusPill good={storageReady(webApp?.[name])}>
+                      {storageReady(webApp?.[name])
                         ? 'доступно'
                         : 'не поддерживается'}
                     </StatusPill>
@@ -1390,9 +1651,23 @@ export default function CapabilityLab() {
                     Запустить accelerometer
                   </ActionButton>
                   <ActionButton
+                    onClick={() =>
+                      stopSensor('accelerometer', webApp?.Accelerometer)
+                    }
+                    disabled={!activeSensors.accelerometer}
+                  >
+                    Остановить accelerometer
+                  </ActionButton>
+                  <ActionButton
                     onClick={() => startSensor('gyroscope', webApp?.Gyroscope)}
                   >
                     Запустить gyroscope
+                  </ActionButton>
+                  <ActionButton
+                    onClick={() => stopSensor('gyroscope', webApp?.Gyroscope)}
+                    disabled={!activeSensors.gyroscope}
+                  >
+                    Остановить gyroscope
                   </ActionButton>
                   <ActionButton
                     onClick={() =>
@@ -1400,6 +1675,14 @@ export default function CapabilityLab() {
                     }
                   >
                     Запустить orientation
+                  </ActionButton>
+                  <ActionButton
+                    onClick={() =>
+                      stopSensor('orientation', webApp?.DeviceOrientation)
+                    }
+                    disabled={!activeSensors.orientation}
+                  >
+                    Остановить orientation
                   </ActionButton>
                 </div>
               </Card>
@@ -1417,7 +1700,13 @@ export default function CapabilityLab() {
                   <ActionButton
                     onClick={() =>
                       runNativeAction('Блокировка ориентации', '8.0', (app) =>
-                        app.lockOrientation?.(),
+                        {
+                          app.lockOrientation?.();
+                          showNotice(
+                            'Ориентация',
+                            'Запрошена блокировка текущей ориентации экрана.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1428,7 +1717,13 @@ export default function CapabilityLab() {
                       runNativeAction(
                         'Разблокировка ориентации',
                         '8.0',
-                        (app) => app.unlockOrientation?.(),
+                        (app) => {
+                          app.unlockOrientation?.();
+                          showNotice(
+                            'Ориентация',
+                            'Блокировка ориентации снята.',
+                          );
+                        },
                       )
                     }
                   >
@@ -1489,22 +1784,6 @@ export default function CapabilityLab() {
                     Скачать файл
                   </ActionButton>
                 </div>
-              </Card>
-              <Card title="Подготовленные сообщения">
-                <p className="mb-3 text-sm text-(--tg-hint)">
-                  Настоящий shareMessage требует prepared inline message из Bot
-                  API. В демо оставлена готовая client-boundary точка без
-                  отправки фейковых медиа.
-                </p>
-                <ActionButton
-                  onClick={() =>
-                    postAudit('share_message_mock', {
-                      requires: 'PreparedInlineMessage',
-                    })
-                  }
-                >
-                  Mock-аудит shareMessage
-                </ActionButton>
               </Card>
               <Card title="Telegram-ссылки">
                 <div className="grid gap-2">
@@ -1703,13 +1982,16 @@ function StatusTile({
 function ActionButton({
   onClick,
   children,
+  disabled = false,
 }: {
   onClick: () => void;
   children: React.ReactNode;
+  disabled?: boolean;
 }) {
   return (
     <button
-      className="min-h-10 border border-(--tg-button) bg-(--tg-button) px-3 py-2 text-sm font-semibold text-(--tg-button-text) transition hover:brightness-95 active:translate-y-px"
+      className="min-h-10 border border-(--tg-button) bg-(--tg-button) px-3 py-2 text-sm font-semibold text-(--tg-button-text) transition hover:brightness-95 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:brightness-100 disabled:active:translate-y-0"
+      disabled={disabled}
       onClick={onClick}
       type="button"
     >
