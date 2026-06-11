@@ -24,8 +24,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
+    --background: #17212b;
+    --foreground: #f5f7fa;
+    --tg-bg: #17212b;
+    --tg-text: #f5f7fa;
+    --tg-hint: #8f9fad;
+    --tg-link: #6ab3f3;
+    --tg-button: #5288c1;
+    --tg-button-text: #ffffff;
+    --tg-section: #1f2936;
+    --tg-section-alt: #232e3c;
+    --tg-separator: #2b3a4a;
+    --tg-accent: #64b5f6;
   }
 }
 
