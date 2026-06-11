@@ -1,0 +1,11 @@
+Telegram Mini App Capability Lab
+
+This public file is used by WebApp.downloadFile in the demo.
+
+Covered capabilities:
+- server-side initData validation
+- native theme and viewport adaptation
+- Telegram bottom buttons, popups, haptics
+- CloudStorage, DeviceStorage, SecureStorage detection
+- location, QR, clipboard, sensors, sharing surfaces
+- mock Telegram Stars checkout boundary

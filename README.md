@@ -1,4 +1,22 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+This is a Telegram Mini App Capability Lab built with Next.js, TypeScript, Tailwind, and the Telegram Mini Apps SDK.
+
+`TMA` in route names such as `/api/tma/verify` means `Telegram Mini App`.
+
+## Telegram setup
+
+Create a bot in BotFather, deploy this app to an HTTPS host such as Vercel, then configure the Mini App URL in BotFather.
+
+Required environment variables:
+
+```bash
+BOT_TOKEN=1234567890:replace-with-botfather-token
+NEXT_PUBLIC_APP_URL=https://your-vercel-project.vercel.app
+NEXT_PUBLIC_TG_BOT_USERNAME=your_bot_username
+```
+
+`BOT_TOKEN` is used only by Next Route Handlers to validate signed Telegram `initData`; it must not be exposed to the client.
+
+## Development
 
 ## Getting Started
 

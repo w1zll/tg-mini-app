@@ -9,9 +9,12 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@telegram-apps/init-data-node": "^2.0.10",
+    "@telegram-apps/sdk-react": "^3.3.9",
     "next": "16.2.9",
     "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
